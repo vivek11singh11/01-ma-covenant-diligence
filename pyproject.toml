@@ -1,0 +1,34 @@
+[project]
+name = "ma-covenant-diligence"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "vivek11singh11", email = "351244326+vivek11singh11@users.noreply.github.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "arize-phoenix-otel>=0.17.3",
+    "beautifulsoup4>=4.15.0",
+    "deepeval>=4.3.7",
+    "docling>=2.159.1",
+    "httpx>=0.29.0",
+    "langgraph>=1.3.4",
+    "langgraph-checkpoint-postgres>=3.3.0",
+    "litellm>=1.114.0",
+    "mcp<2",
+    "openinference-instrumentation-litellm>=0.1.65",
+    "psycopg[binary]>=3.3.10",
+    "pydantic>=2.14.4",
+    "pydantic-settings>=2.16.4",
+    "python-dotenv>=1.2.4",
+    "qdrant-client>=1.20.1",
+    "redis>=8.2.1",
+]
+
+[project.scripts]
+ai-stack-core = "ai_stack_core:main"
+
+[build-system]
+requires = ["uv_build>=0.13.17,<0.14.0"]
+build-backend = "uv_build"
