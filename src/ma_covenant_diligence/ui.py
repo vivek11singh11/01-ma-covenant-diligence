@@ -187,3 +187,158 @@ with tab4:
     bench_path = Path("ARCHITECTURE_BENCHMARKS.md")
     if bench_path.exists():
         st.markdown(bench_path.read_text(encoding="utf-8"))
+
+tab1, tab2, tab3, tab4 = st.tabs(
+    [
+        "📊 1. Portfolio Risk Overview & Screener (100 Deals)",
+        "⚖️ 2. Deal Diligence & Human-in-the-Loop Gate",
+        "🕸️ 3. Entity Cross-Default Graph & SEC Clauses",
+        "📈 4. Architecture Benchmarks & Decision Matrix",
+    ]
+)
+
+with tab1:
+    c_left, c_right = st.columns(2)
+    with c_left:
+        st.subheader("Committed Exposure ($M) by Industry & Status")
+        ind_summary = filtered_df.groupby(["industry", "status"], as_index=False)["facility_size_m"].sum()
+        fig_bar = px.bar(
+            ind_summary,
+            x="facility_size_m",
+            y="industry",
+            color="status",
+            orientation="h",
+            color_discrete_map={"BREACHED": "#DC2626", "WATCHLIST": "#F59E0B", "COMPLIANT": "#10B981"},
+            labels={"facility_size_m": "Total Facility Size ($M)", "industry": ""},
+        )
+        fig_bar.update_layout(height=360, margin=dict(l=10, r=10, t=10, b=10))
+        st.plotly_chart(fig_bar, use_container_width=True)
+
+    with c_right:
+        st.subheader("Pro-Forma Leverage vs. Covenant Ceiling (All Filtered Deals)")
+        fig_scatter = px.scatter(
+            filtered_df,
+            x="max_leverage_ratio",
+            y="proforma_leverage_ratio",
+            size="facility_size_m",
+            color="status",
+            hover_name="borrower",
+            hover_data=["deal_id", "industry", "headroom"],
+            color_discrete_map={"BREACHED": "#DC2626", "WATCHLIST": "#F59E0B", "COMPLIANT": "#10B981"},
+            labels={"max_leverage_ratio": "Covenant Max Limit (x)", "proforma_leverage_ratio": "Pro-Forma Leverage (x)"},
+        )
+        fig_scatter.add_shape(type="line", x0=3.2, y0=3.2, x1=4.8, y1=4.8, line=dict(color="gray", dash="dash"))
+        fig_scatter.update_layout(height=360, margin=dict(l=10, r=10, t=10, b=10))
+        st.plotly_chart(fig_scatter, use_container_width=True)
+
+    st.subheader(f"Credit Portfolio Ledger ({len(filtered_df)} of {len(df)} Contracts Shown)")
+    display_cols = [
+        "deal_id", "borrower", "industry", "credit_rating", "facility_type",
+        "facility_size_m", "proforma_leverage_ratio", "max_leverage_ratio",
+        "headroom", "status", "cure_period_days"
+    ]
+    st.dataframe(filtered_df[display_cols], use_container_width=True, height=360)
+
+with tab2:
+    st.subheader(f"Deep-Dive Diligence & Credit Committee Gate: {active_deal['borrower']} ({selected_deal_id})")
+    st.info(
+        f"**Industry:** {active_deal['industry']} | **Rating:** {active_deal['credit_rating']} | "
+        f"**Facility:** ${active_deal['facility_size_m']:,.0f}M {active_deal['facility_type']} | "
+        f"**Status:** {active_deal['status']}"
+    )
+
+    col1, col2, col3 = st.columns(3)
+    with col1:
+        current_debt = st.number_input("Acquirer Net Debt ($M)", value=float(active_deal["current_net_debt_m"]), step=100.0, key=f"cd_{selected_deal_id}")
+    with col2:
+        assumed_debt = st.number_input("Target Assumed M&A Debt ($M)", value=float(active_deal["target_assumed_debt_m"]), step=50.0, key=f"ad_{selected_deal_id}")
+    with col3:
+        proforma_ebitda = st.number_input("Pro-Forma Combined EBITDA ($M)", value=float(active_deal["ebitda_m"]), step=50.0, key=f"eb_{selected_deal_id}")
+
+    query = st.text_area(
+        "Diligence Mandate",
+        value=f"Evaluate pro-forma leverage compliance, cure periods, and M&A cross-default exposure for {active_deal['borrower']} ({selected_deal_id}).",
+        key=f"q_{selected_deal_id}",
+    )
+
+    lev_preview = json.loads(evaluate_proforma_leverage(selected_deal_id, current_debt, assumed_debt, proforma_ebitda))
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("Pro-Forma Net Debt", f"${lev_preview['total_proforma_net_debt_m']:,.1f}M")
+    m2.metric("Pro-Forma Leverage", f"{lev_preview['proforma_leverage_ratio']}x")
+    m3.metric("Max Covenant Limit", f"{lev_preview['covenant_max_ratio']}x")
+    m4.metric(
+        "Covenant Status",
+        "BREACHED" if lev_preview["covenant_breached"] else "COMPLIANT",
+        delta=f"{lev_preview['headroom_or_excess']:+.3f}x headroom",
+        delta_color="inverse" if lev_preview["covenant_breached"] else "normal",
+    )
+
+    if st.button("Run LangGraph Diligence Workflow", type="primary"):
+        thread_id = f"ui-{selected_deal_id}-{uuid.uuid4().hex[:6]}"
+        st.session_state["active_thread_id"] = thread_id
+        st.session_state["final_memo"] = None
+
+        with st.spinner(f"Running Hybrid MCP Retrieval + Local LLM Risk Analysis for {selected_deal_id}..."):
+            with PostgresSaver.from_conn_string(PG_DSN) as cp:
+                cp.setup()
+                graph = build_workflow_graph(cp)
+                config = {"configurable": {"thread_id": thread_id}}
+                initial_input = {
+                    "deal_id": selected_deal_id,
+                    "query": query,
+                    "current_net_debt_m": current_debt,
+                    "target_assumed_debt_m": assumed_debt,
+                    "proforma_ebitda_m": proforma_ebitda,
+                    "evidence_bundle": "",
+                    "cache_hit": False,
+                    "finding": {},
+                    "covenant_breached": False,
+                    "human_decision": "",
+                    "final_memo": "",
+                }
+                res = graph.invoke(initial_input, config=config)
+                snap = graph.get_state(config)
+                if snap.next:
+                    st.session_state["paused_payload"] = snap.tasks[0].interrupts[0].value
+                else:
+                    st.session_state["paused_payload"] = None
+                    st.session_state["final_memo"] = res["final_memo"]
+
+    if st.session_state.get("paused_payload"):
+        st.warning("🚨 LangGraph Human-in-the-Loop Interrupt Triggered (Persisted in Postgres)")
+        st.json(st.session_state["paused_payload"])
+        committee_note = st.text_input(
+            "Credit Committee Sign-Off / Conditional Waiver",
+            value=f"APPROVED WITH CONDITION: Require equity cure or facility amendment within {active_deal['cure_period_days']} days.",
+        )
+        if st.button("Approve & Resume Workflow to Generate Memo"):
+            with st.spinner("Resuming LangGraph Checkpoint & Generating Executive Memo..."):
+                with PostgresSaver.from_conn_string(PG_DSN) as cp:
+                    graph = build_workflow_graph(cp)
+                    config = {"configurable": {"thread_id": st.session_state["active_thread_id"]}}
+                    final_res = graph.invoke(Command(resume=committee_note), config=config)
+                    st.session_state["paused_payload"] = None
+                    st.session_state["final_memo"] = final_res["final_memo"]
+                    st.rerun()
+
+    if st.session_state.get("final_memo"):
+        st.success("✅ Executive M&A Credit Diligence Memo Generated")
+        st.markdown(st.session_state["final_memo"])
+
+with tab3:
+    st.subheader(f"Corporate Entity & Cross-Default Graph: {active_deal['borrower']} ({selected_deal_id})")
+    st.dataframe(json.loads(traverse_entity_graph(selected_deal_id)), use_container_width=True)
+
+    st.subheader("Covenant Terms & SEC Filing Citation (Postgres + Qdrant)")
+    st.dataframe(json.loads(get_deal_covenants(selected_deal_id)), use_container_width=True)
+
+    sec_query = st.text_input("Semantic Search Over Parsed SEC Filings", value="Current Report Item filing date signature")
+    if st.button("Search SEC Clauses in Qdrant"):
+        for h in json.loads(search_sec_clauses(sec_query, top_k=3)):
+            with st.expander(f"{h['chunk_id']} (Cosine Score: {h['score']})"):
+                st.write(h["text"])
+
+with tab4:
+    bench_path = Path("ARCHITECTURE_BENCHMARKS.md")
+    if bench_path.exists():
+        st.markdown(bench_path.read_text(encoding="utf-8"))
