@@ -1,6 +1,9 @@
 ﻿import json
 import uuid
 from pathlib import Path
+import pandas as pd
+import plotly.express as px
+import psycopg
 import streamlit as st
 from langgraph.graph import StateGraph, START, END
 from langgraph.checkpoint.postgres import PostgresSaver
@@ -24,17 +27,32 @@ from src.graph.diligence_workflow import (
 )
 
 st.set_page_config(
-    page_title="M&A & Credit Covenant Diligence Engine",
-    page_icon="🏦",
+    page_title="Institutional Credit & M&A Diligence Command Center",
+    page_icon="🏛️",
     layout="wide",
 )
 
 @st.cache_resource
 def setup_telemetry():
-    init_telemetry("01-ma-covenant-diligence-ui")
+    init_telemetry("01-ma-covenant-diligence-portfolio")
     return True
 
 setup_telemetry()
+
+@st.cache_data(ttl=30)
+def load_portfolio_df() -> pd.DataFrame:
+    with psycopg.connect(PG_DSN) as conn:
+        query = """
+        SELECT
+            deal_id, borrower, industry, credit_rating, facility_type,
+            facility_size_m::float, current_net_debt_m::float,
+            target_assumed_debt_m::float, ebitda_m::float,
+            max_leverage_ratio::float, proforma_leverage_ratio::float,
+            headroom::float, status, cure_period_days, source_chunk_id
+        FROM credit_portfolio
+        ORDER BY headroom ASC;
+        """
+        return pd.read_sql(query, conn)
 
 def build_workflow_graph(checkpointer):
     builder = StateGraph(DiligenceState)
@@ -57,136 +75,65 @@ def build_workflow_graph(checkpointer):
     builder.add_edge("generate_memo", END)
     return builder.compile(checkpointer=checkpointer)
 
-st.title("🏦 Automated M&A & Credit Covenant Diligence Engine")
+df = load_portfolio_df()
+
+st.title("🏛️ Institutional Credit Portfolio & M&A Covenant Command Center")
 st.caption(
-    "7-Layer AI Stack: SEC EDGAR + Docling | Postgres Graph + Qdrant | FastMCP | "
-    "LangGraph HITL + Redis | Arize Phoenix + DeepEval"
+    "100 Active Corporate Credit Facilities Across 7 Industries | Postgres Graph + Qdrant + FastMCP + LangGraph HITL + Arize Phoenix"
 )
+
+total_exposure_b = df["facility_size_m"].sum() / 1000.0
+ma_assumed_b = df["target_assumed_debt_m"].sum() / 1000.0
+breached_df = df[df["status"] == "BREACHED"]
+watchlist_df = df[df["status"] == "WATCHLIST"]
+avg_headroom = df["headroom"].mean()
+
+k1, k2, k3, k4, k5 = st.columns(5)
+k1.metric("Active Credit Facilities", f"{len(df)} Contracts", "7 Industries")
+k2.metric("Total Committed Exposure", f"${total_exposure_b:,.1f}B", f"${ma_assumed_b:,.1f}B M&A Assumed Debt")
+k3.metric("Active Covenant Breaches", f"{len(breached_df)} Deals", "Requires HITL Waiver", delta_color="inverse")
+k4.metric("Watchlist (Tight Headroom)", f"{len(watchlist_df)} Deals", "0.00x - 0.25x Buffer", delta_color="off")
+k5.metric("Portfolio Avg Headroom", f"{avg_headroom:+.2f}x", "Net Debt / EBITDA")
+
+st.divider()
 
 with st.sidebar:
-    st.header("System Health & Telemetry")
-    st.success("Postgres 16 (5433): Connected")
-    st.success("Qdrant Vector DB (6333): Connected")
-    st.success("Redis Cache (6379): Connected")
-    st.info("Arize Phoenix Traces: http://localhost:6006")
-    st.divider()
-    deal_id = st.text_input("Credit Facility Deal ID", value="MSFT-2026-FACILITY")
+    st.header("Portfolio Filters")
+    selected_industries = st.multiselect(
+        "Filter by Industry",
+        options=sorted(df["industry"].unique()),
+        default=sorted(df["industry"].unique()),
+    )
+    selected_statuses = st.multiselect(
+        "Compliance Status",
+        options=["BREACHED", "WATCHLIST", "COMPLIANT"],
+        default=["BREACHED", "WATCHLIST", "COMPLIANT"],
+    )
+    search_term = st.text_input("Search Borrower or Deal ID", placeholder="e.g., Nebula or DEAL-001")
 
-tab1, tab2, tab3, tab4 = st.tabs(
-    [
-        "1. Live Deal Simulator & HITL",
-        "2. Covenants & Entity Graph",
-        "3. SEC Filing Clause Search",
-        "4. Benchmarks & Decision Matrix",
+    filtered_df = df[
+        (df["industry"].isin(selected_industries)) & (df["status"].isin(selected_statuses))
     ]
-)
+    if search_term:
+        mask = filtered_df["borrower"].str.contains(search_term, case=False) | filtered_df["deal_id"].str.contains(search_term, case=False)
+        filtered_df = filtered_df[mask]
 
-with tab1:
-    st.subheader("Pro-Forma M&A Leverage & Covenant Stress Test")
-    col1, col2, col3 = st.columns(3)
-    with col1:
-        current_debt = st.number_input("Acquirer Net Debt ($M)", value=28000.0, step=500.0)
-    with col2:
-        assumed_debt = st.number_input("Target Assumed Debt ($M)", value=4200.0, step=200.0)
-    with col3:
-        proforma_ebitda = st.number_input("Pro-Forma Combined EBITDA ($M)", value=8500.0, step=250.0)
-
-    query = st.text_area(
-        "Diligence Mandate",
-        value="Evaluate pro-forma leverage, negative covenants, and cross-default exposure for acquiring Target AI Compute Corp.",
+    st.divider()
+    st.header("Deal Drill-Down Selector")
+    deal_options = [
+        f"{row['deal_id']} | {row['borrower']} ({row['status']})"
+        for _, row in filtered_df.iterrows()
+    ]
+    selected_label = st.selectbox(
+        "Select Contract for AI Diligence:",
+        options=deal_options if deal_options else [f"{df.iloc[0]['deal_id']} | {df.iloc[0]['borrower']}"],
     )
+    selected_deal_id = selected_label.split(" | ")[0]
+    active_deal = df[df["deal_id"] == selected_deal_id].iloc[0]
 
-    # Instant deterministic MCP preview
-    lev_preview = json.loads(
-        evaluate_proforma_leverage(deal_id, current_debt, assumed_debt, proforma_ebitda)
-    )
-    m1, m2, m3, m4 = st.columns(4)
-    m1.metric("Pro-Forma Net Debt", f"${lev_preview['total_proforma_net_debt_m']:,.0f}M")
-    m2.metric("Pro-Forma Leverage", f"{lev_preview['proforma_leverage_ratio']}x")
-    m3.metric("Max Covenant Limit", f"{lev_preview['covenant_max_ratio']}x")
-    m4.metric(
-        "Covenant Status",
-        "BREACHED" if lev_preview["covenant_breached"] else "COMPLIANT",
-        delta=f"{lev_preview['headroom_or_excess']}x headroom",
-        delta_color="inverse" if lev_preview["covenant_breached"] else "normal",
-    )
-
-    if st.button("Run LangGraph Diligence Workflow", type="primary"):
-        thread_id = f"ui-deal-{uuid.uuid4().hex[:8]}"
-        st.session_state["active_thread_id"] = thread_id
-        st.session_state["final_memo"] = None
-
-        with st.spinner("Running Hybrid MCP Retrieval + Local LLM Structured Risk Analysis..."):
-            with PostgresSaver.from_conn_string(PG_DSN) as cp:
-                cp.setup()
-                graph = build_workflow_graph(cp)
-                config = {"configurable": {"thread_id": thread_id}}
-                initial_input = {
-                    "deal_id": deal_id,
-                    "query": query,
-                    "current_net_debt_m": current_debt,
-                    "target_assumed_debt_m": assumed_debt,
-                    "proforma_ebitda_m": proforma_ebitda,
-                    "evidence_bundle": "",
-                    "cache_hit": False,
-                    "finding": {},
-                    "covenant_breached": False,
-                    "human_decision": "",
-                    "final_memo": "",
-                }
-                res = graph.invoke(initial_input, config=config)
-                snap = graph.get_state(config)
-                if snap.next:
-                    st.session_state["paused_payload"] = snap.tasks[0].interrupts[0].value
-                else:
-                    st.session_state["paused_payload"] = None
-                    st.session_state["final_memo"] = res["final_memo"]
-
-    if st.session_state.get("paused_payload"):
-        st.warning("🚨 LangGraph Human-in-the-Loop Interrupt Triggered (Persisted in Postgres)")
-        st.json(st.session_state["paused_payload"])
-
-        committee_note = st.text_input(
-            "Credit Committee Sign-Off / Conditional Waiver",
-            value="APPROVED WITH CONDITION: Require $2.5B equity cure or revolver amendment prior to closing.",
-        )
-        if st.button("Approve & Resume Workflow to Generate Memo"):
-            with st.spinner("Resuming LangGraph Checkpoint & Generating Executive Memo..."):
-                with PostgresSaver.from_conn_string(PG_DSN) as cp:
-                    graph = build_workflow_graph(cp)
-                    config = {"configurable": {"thread_id": st.session_state["active_thread_id"]}}
-                    final_res = graph.invoke(Command(resume=committee_note), config=config)
-                    st.session_state["paused_payload"] = None
-                    st.session_state["final_memo"] = final_res["final_memo"]
-                    st.rerun()
-
-    if st.session_state.get("final_memo"):
-        st.success("✅ Executive M&A Credit Diligence Memo Generated")
-        st.markdown(st.session_state["final_memo"])
-
-with tab2:
-    st.subheader("Structured Credit Facility Covenants (Postgres 16)")
-    covenants_data = json.loads(get_deal_covenants(deal_id))
-    st.dataframe(covenants_data, use_container_width=True)
-
-    st.subheader("Multi-Hop Corporate Entity & Cross-Default Graph (Recursive SQL)")
-    graph_data = json.loads(traverse_entity_graph("ENT-PARENT"))
-    st.dataframe(graph_data, use_container_width=True)
-
-with tab3:
-    st.subheader("Semantic Clause Search over Parsed SEC EDGAR Filings (Qdrant)")
-    sec_query = st.text_input("Search SEC Filing Clauses", value="Current Report Item filing date signature")
-    top_k = st.slider("Top-K Clauses", min_value=1, max_value=5, value=3)
-    if st.button("Search Qdrant"):
-        hits = json.loads(search_sec_clauses(sec_query, top_k=top_k))
-        for h in hits:
-            with st.expander(f"{h['chunk_id']} (Cosine Score: {h['score']})"):
-                st.write(h["text"])
-
-with tab4:
-    bench_path = Path("ARCHITECTURE_BENCHMARKS.md")
-    if bench_path.exists():
-        st.markdown(bench_path.read_text(encoding="utf-8"))
+    st.divider()
+    st.success("Postgres 16 (5433) | Qdrant (6333) | Redis (6379)")
+    st.info("Arize Phoenix Traces: http://localhost:6006")
 
 tab1, tab2, tab3, tab4 = st.tabs(
     [
