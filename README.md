@@ -52,3 +52,19 @@ Or via Make:
 ```bash
 make demo
 ```
+
+---
+
+## Executive Command Center UI (100-Contract Multi-Industry Portfolio)
+
+Launch the interactive Streamlit & Plotly dashboard locally:
+```powershell
+.\ui.ps1
+```
+*(Opens at `http://localhost:8501`)*
+
+### 1. Portfolio Risk Overview & 100-Contract Screener
+![Portfolio Risk Overview](docs/screenshots/portfolio_overview.png)
+
+### 2. Live LangGraph Human-in-the-Loop Credit Committee Gate
+![Human-in-the-Loop Gate](docs/screenshots/hitl_diligence_gate.png)

@@ -11,3 +11,7 @@ uv run python -m src.evals.faithfulness_audit
 demo:
 uv run python -m src.storage.hybrid_store
 uv run python -m src.evals.faithfulness_audit
+
+ui:
+	PYTHONPATH=. uv run streamlit run src/ma_covenant_diligence/ui.py
+
